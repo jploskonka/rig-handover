@@ -1,0 +1,57 @@
+# Publishes the digest page for review (ADR 0003). The page is never committed.
+# The banner takes its marker from the LANE_MARKER secret. After the review, delete
+# the secret and run this again: the page is replaced at the same link without it.
+name: preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      night:
+        description: Night to publish (YYYY-MM-DD)
+        required: true
+        default: '2026-10-28'
+
+concurrency: preview
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      actions: write
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npx --yes pnpm@12.25.1 install --frozen-lockfile
+      - name: Save the page
+        env:
+          LANE_MARKER: ${{ secrets.LANE_MARKER }}
+          NIGHT: ${{ inputs.night }}
+        run: |
+          node_modules/.bin/tsx src/server.ts &
+          mkdir -p "_site/digest/$NIGHT"
+          curl --fail --silent --show-error --retry 10 --retry-delay 1 --retry-connrefused \
+            "http://localhost:8787/digest/$NIGHT" --output "_site/digest/$NIGHT/index.html"
+          kill %1
+      - id: artifact
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: _site
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      # The artifact is a copy of the page, marker included.
+      - name: Delete the build artifact
+        if: always() && steps.artifact.outputs.artifact_id
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ID: ${{ steps.artifact.outputs.artifact_id }}
+        run: gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ID"
